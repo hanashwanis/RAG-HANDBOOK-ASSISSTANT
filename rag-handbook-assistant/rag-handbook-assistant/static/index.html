@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Handbook Assistant</title>
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--text:#16181d;--muted:#667085;--line:#e4e7ec;--accent:#1d5bd8;--err:#b42318;--errbg:#fef3f2}
+  @media (prefers-color-scheme:dark){:root{--bg:#101216;--card:#181b21;--text:#e8eaed;--muted:#98a2b3;--line:#2b3038;--accent:#6ea0ff;--err:#fda29b;--errbg:#2a1715}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,sans-serif}
+  main{max-width:720px;margin:0 auto;padding:24px 16px 120px}
+  h1{font-size:1.4rem;margin:0}
+  .muted{color:var(--muted);font-size:.875rem}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+  button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);padding:6px 12px}
+  button:disabled{opacity:.5;cursor:default}
+  .msg{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:12px 0;background:var(--card);white-space:pre-wrap;overflow-wrap:anywhere}
+  .user{margin-left:15%;border-color:var(--accent)}
+  .error{background:var(--errbg);color:var(--err);border-color:var(--err)}
+  details{margin-top:8px;font-size:.875rem}
+  .src{border-left:3px solid var(--line);padding-left:10px;margin:10px 0;color:var(--muted)}
+  .src.cited{border-color:var(--accent);color:var(--text)}
+  form{position:fixed;bottom:0;left:0;right:0;background:var(--bg);border-top:1px solid var(--line);padding:12px 16px}
+  .row{max-width:720px;margin:0 auto;display:flex;gap:8px}
+  input{flex:1;min-width:0;font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+  #send{background:var(--accent);color:#fff;border-color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Handbook Assistant</h1>
+  <p class="muted" id="docs">Answers come only from the indexed documents.</p>
+  <div class="chips" id="chips"></div>
+  <div id="log" aria-live="polite"></div>
+</main>
+<form id="form">
+  <div class="row">
+    <input id="q" maxlength="500" placeholder="Ask about the handbook" autocomplete="off" aria-label="Question">
+    <button id="send">Ask</button>
+  </div>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+const history = [];
+let busy = false;
+const examples = ["How long can I borrow a depth camera?", "What is the late return penalty?",
+                  "Who approves a GPU booking over 12 hours?", "What is the capital of France?"];
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text) node.textContent = text;   // textContent only: no HTML injection
+  return node;
+}
+
+async function ask(question) {
+  if (busy || !question.trim()) return;
+  busy = true; $("send").disabled = true; $("q").value = "";
+  $("log").append(el("div", "msg user", question));
+  const reply = el("div", "msg", "Searching the documents...");
+  $("log").append(reply);
+  reply.scrollIntoView({block: "end"});
+  const slow = setTimeout(() => reply.textContent = "Still working. The first request after a restart takes longer...", 8000);
+  try {
+    const res = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({question, history: history.slice(-3)})});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Request failed (${res.status}).`);
+    reply.textContent = data.answer;
+    const box = el("details");
+    box.append(el("summary", "", `Retrieved passages (${data.sources.length}, ${data.sources.filter(s => s.cited).length} cited)`));
+    for (const s of data.sources) {
+      box.append(el("div", "src" + (s.cited ? " cited" : ""),
+        `[${s.id}] ${s.file} > ${s.section} (similarity ${s.score})\n${s.text}`));
+    }
+    reply.append(box);
+    history.push(question);
+  } catch (err) {
+    reply.classList.add("error");
+    reply.textContent = err instanceof TypeError ? "Could not reach the server. Check your connection." : err.message;
+    const retry = el("button", "", "Retry");
+    retry.onclick = () => { if (!busy) { retry.disabled = true; ask(question); } };
+    reply.append(el("br"), retry);
+  } finally {
+    clearTimeout(slow);
+    busy = false; $("send").disabled = false;
+    reply.scrollIntoView({block: "nearest"});
+  }
+}
+
+$("form").onsubmit = e => { e.preventDefault(); ask($("q").value); };
+for (const text of examples) {
+  const chip = el("button", "", text);
+  chip.type = "button";
+  chip.onclick = () => ask(text);
+  $("chips").append(chip);
+}
+fetch("/api/documents").then(r => r.json()).then(d =>
+  $("docs").textContent = "Answers come only from: " + d.documents.join(", ")).catch(() => {});
+</script>
+</body>
+</html>
